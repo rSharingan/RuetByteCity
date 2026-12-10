@@ -1,9 +1,11 @@
-"""Represent processed events and resolve retries."""
+"""Represent processed events, resolve retries, and look up session history."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from app.models.event import Event
 from app.models.response import DecisionResponse
+from app.models.session import SessionState
 
 
 class EventConflict(ValueError):
@@ -19,3 +21,10 @@ class ProcessedEvent:
         if event != self.event:
             raise EventConflict("Event ID already exists with a different payload")
         return self.response
+
+
+def session_history(
+    session: SessionState, events: Mapping[str, ProcessedEvent]
+) -> tuple[ProcessedEvent, ...]:
+    """Return a session's accepted events in commit order."""
+    return tuple(events[event_id] for event_id in session.event_ids)

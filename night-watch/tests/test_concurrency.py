@@ -7,11 +7,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from tests import transaction
+from tests import record_feature_history, transaction
 
 
 @pytest.mark.parametrize("same_event", [True, False])
-def test_simultaneous_transactions(same_event: bool) -> None:
+def test_simultaneous_transactions(
+    same_event: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = record_feature_history(monkeypatch)
     event_ids = ("evt-001", "evt-001" if same_event else "evt-002")
     barrier = Barrier(2)
 
@@ -31,3 +34,6 @@ def test_simultaneous_transactions(same_event: bool) -> None:
         history = state.sessions["session-001"].event_ids
         assert sorted(history) == sorted(set(event_ids))
         assert set(state.events) == set(state.holds) == set(event_ids)
+        assert calls == [
+            (event_id, history[:index]) for index, event_id in enumerate(history)
+        ]
