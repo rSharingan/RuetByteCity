@@ -238,4 +238,3 @@ def test_iso_timestamp_and_official_timestamp_alias_are_accepted() -> None:
     aliased = Event.model_validate(aliased_payload)
     assert parsed.occurred_at == NOW
     assert aliased.occurred_at == NOW
-
