@@ -16,10 +16,10 @@ from tests import fraud_event
 NOW = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
 
 VELOCITY_RULE = {
-    "id": "velocity",
+    "id": "rapid-outgoing-transactions",
     "priority": 10,
     "enabled": True,
-    "when": {"fact": "f.out_count_10m", "operator": "gte", "value": 3},
+    "when": {"fact": "f.out_count_10m", "op": "gte", "value": 3},
     "then": {
         "decision": "HOLD",
         "reason": "ACCOUNT_TAKEOVER",
@@ -55,7 +55,7 @@ def event(
     return Event.model_validate(
         fraud_event(
             event_id=event_id,
-            session_id=f"session-{event_id}",
+            session_id="session-history",
             event_type=event_type,
             account_id=account_id,
             occurred_at=NOW - timedelta(minutes=minutes_ago),
@@ -66,28 +66,45 @@ def event(
 
 def current(**overrides: object) -> Event:
     return Event.model_validate(
-        fraud_event(event_id="current", session_id="session-current", occurred_at=NOW, **overrides)
+        fraud_event(event_id="current", session_id="session-history", occurred_at=NOW, **overrides)
     )
 
 
 @pytest.mark.parametrize(
-    ("previous_count", "matches"), [(2, False), (3, True), (4, True)]
+    ("previous_count", "matches", "decision"),
+    [
+        (0, False, "allow"),
+        (1, False, "allow"),
+        (2, False, "allow"),
+        (3, True, "hold"),
+        (4, True, "hold"),
+    ],
 )
-def test_velocity_threshold(previous_count: int, matches: bool) -> None:
+def test_velocity_threshold(
+    previous_count: int, matches: bool, decision: str
+) -> None:
     history = tuple(event(f"previous-{index}") for index in range(previous_count))
     facts = resolve_facts(current(), history)
     result = evaluate_rules(facts, compile_rules(parse_rules((VELOCITY_RULE,))))
-    assert ("velocity" in result.matched_rule_ids) is matches
+    assert facts["f.out_count_10m"] == previous_count
+    assert ("rapid-outgoing-transactions" in result.matched_rule_ids) is matches
+    assert result.decision == decision
 
 
-def test_time_window_is_inclusive_and_excludes_outside() -> None:
+def test_time_window_boundaries_and_just_inside_outside() -> None:
     subject = current()
+    lower_boundary = NOW - timedelta(minutes=10)
     history = (
-        event("inside", minutes_ago=9),
-        event("boundary", minutes_ago=10),
-        event("outside", minutes_ago=11),
+        event("upper-boundary", minutes_ago=0),
+        event("just-inside").model_copy(
+            update={"occurred_at": lower_boundary + timedelta(seconds=1)}
+        ),
+        event("lower-boundary", minutes_ago=10),
+        event("just-outside").model_copy(
+            update={"occurred_at": lower_boundary - timedelta(seconds=1)}
+        ),
     )
-    assert outgoing_count(subject, history, 10) == 2
+    assert outgoing_count(subject, history, 10) == 3
 
 
 def test_upper_window_boundary_is_inclusive_but_current_event_is_excluded() -> None:
@@ -128,7 +145,41 @@ def test_processor_counts_only_previously_accepted_unique_events() -> None:
     processed = processor._state.events["current"]
     assert response.decision == "hold"
     assert processed.evaluation is not None
-    assert processed.evaluation.matched_rule_ids == ("velocity",)
+    assert processed.evaluation.matched_rule_ids == (
+        "rapid-outgoing-transactions",
+    )
+    match = processed.evaluation.matches[0]
+    assert match.reason == "ACCOUNT_TAKEOVER"
+    assert match.freeze is False
+    assert match.stop is False
+
+
+def test_velocity_match_keeps_checking_subsequent_rules() -> None:
+    subsequent_rule = {
+        "id": "subsequent-amount-rule",
+        "priority": 20,
+        "enabled": True,
+        "fact": "f.amount_minor",
+        "operator": "gte",
+        "value": 1,
+        "decision": "block",
+        "reason": "AMOUNT_THRESHOLD",
+        "freeze": False,
+        "stop": True,
+    }
+    rules = compile_rules(parse_rules((VELOCITY_RULE, subsequent_rule)))
+    result = evaluate_rules(
+        {"f.out_count_10m": 3, "f.amount_minor": 250_000}, rules
+    )
+
+    assert result.matched_rule_ids == (
+        "rapid-outgoing-transactions",
+        "subsequent-amount-rule",
+    )
+    assert result.decision == "hold"
+    assert result.reasons == ("ACCOUNT_TAKEOVER", "AMOUNT_THRESHOLD")
+    assert result.matches[0].freeze is False
+    assert result.matches[0].stop is False
 
 
 @pytest.mark.parametrize(

@@ -1,19 +1,19 @@
-"""Read and validate the supported subset of the Night Watch Rule Language."""
+"""Compile Task 2 rules and model the official recursive condition language."""
 
-from typing import Annotated, Literal
+from __future__ import annotations
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+import re
+from dataclasses import dataclass
+from typing import Annotated, Literal, Protocol, TypeAlias
 
-PositiveInteger = Annotated[int, Field(gt=0)]
-NonNegativeInteger = Annotated[int, Field(ge=0)]
-SupportedFact = Literal[
-    "f.amount_minor",
-    "f.out_count_10m",
-    "f.out_count_15m",
-    "f.out_count_20m",
-    "f.out_count_25m",
-    "f.out_count_30m",
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, field_validator
+
+Operator = Literal[
+    "eq", "neq", "gt", "gte", "lt", "lte", "in", "not_in", "contains_any", "is_missing"
 ]
+OPERATORS = frozenset(
+    {"eq", "neq", "gt", "gte", "lt", "lte", "in", "not_in", "contains_any", "is_missing"}
+)
 
 
 def _nonblank(value: str) -> str:
@@ -23,18 +23,44 @@ def _nonblank(value: str) -> str:
 
 
 NonBlankString = Annotated[str, AfterValidator(_nonblank)]
+NonNegativeInteger = Annotated[int, Field(strict=True, ge=0)]
+
+
+@dataclass(frozen=True)
+class FactCondition:
+    fact: str
+    op: Operator
+    value: object = None
+
+
+@dataclass(frozen=True)
+class AllCondition:
+    children: tuple[Condition, ...]
+
+
+@dataclass(frozen=True)
+class AnyCondition:
+    children: tuple[Condition, ...]
+
+
+@dataclass(frozen=True)
+class NotCondition:
+    child: Condition
+
+
+Condition: TypeAlias = FactCondition | AllCondition | AnyCondition | NotCondition
 
 
 class Rule(BaseModel):
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+    model_config = ConfigDict(
+        strict=True, frozen=True, extra="forbid", arbitrary_types_allowed=True
+    )
 
     id: NonBlankString
-    priority: PositiveInteger
+    priority: int
     enabled: bool = True
-    fact: SupportedFact
-    operator: Literal["gte"]
-    value: NonNegativeInteger
-    decision: Literal["hold", "block"]
+    condition: Condition
+    decision: Literal["allow", "hold", "block"]
     reason: NonBlankString
     freeze: bool = False
     stop: bool = True
@@ -42,46 +68,228 @@ class Rule(BaseModel):
     @field_validator("decision", mode="before")
     @classmethod
     def normalize_decision(cls, value: object) -> object:
-        return value.lower() if isinstance(value, str) else value
+        if not isinstance(value, str):
+            return value
+        return {
+            "APPROVE": "allow",
+            "HOLD": "hold",
+            "DECLINE": "block",
+        }.get(value, value.lower())
 
 
-# Kept as an import-compatible name for callers of the amount-only prototype.
 AmountRule = Rule
 
 
-def _normalize_definition(
-    definition: dict[str, object], index: int
-) -> dict[str, object]:
-    if "minimum_amount" in definition:
-        return {
-            "id": definition.get("id", f"amount-{index + 1}"),
-            "priority": definition["priority"],
-            "enabled": definition.get("enabled", True),
-            "fact": "f.amount_minor",
-            "operator": "gte",
-            "value": definition["minimum_amount"],
-            "decision": definition["decision"],
-            "reason": definition.get("reason", "AMOUNT_THRESHOLD"),
-            "freeze": definition.get("freeze", False),
-            "stop": definition.get("stop", True),
-        }
+class EnglishRuleLike(Protocol):
+    id: str
+    priority: int
+    enabled: bool
+    text: str
 
-    normalized = dict(definition)
-    condition = normalized.pop("when", None)
-    action = normalized.pop("then", None)
-    if isinstance(condition, dict):
-        normalized.update(condition)
-    if isinstance(action, dict):
-        normalized.update(action)
-    if "op" in normalized and "operator" not in normalized:
-        normalized["operator"] = normalized.pop("op")
-    if "rule_id" in normalized and "id" not in normalized:
-        normalized["id"] = normalized.pop("rule_id")
-    return normalized
+
+class RuleCompilationError(ValueError):
+    """English text cannot be compiled without guessing its meaning."""
+
+
+def parse_condition(definition: object, *, depth: int = 1) -> Condition:
+    """Parse the official recursive condition structure with strict value types."""
+    if depth > 5:
+        raise ValueError("Conditions may contain at most 5 levels of nesting")
+    if not isinstance(definition, dict):
+        raise ValueError("A condition must be a JSON object")
+
+    if "fact" in definition:
+        fact = definition.get("fact")
+        op = definition.get("op", definition.get("operator"))
+        if not isinstance(fact, str) or not fact:
+            raise ValueError("A fact comparison requires a fact name")
+        if not isinstance(op, str) or op not in OPERATORS:
+            raise ValueError("Unsupported rule operator")
+        value = definition.get("value")
+        if op in {"gt", "gte", "lt", "lte"} and type(value) is not int:
+            raise ValueError(f"{op} requires an integer value")
+        if op in {"in", "not_in"} and not isinstance(value, list):
+            raise ValueError(f"{op} requires an array value")
+        if op == "contains_any" and (
+            not isinstance(value, list)
+            or not all(isinstance(item, str) for item in value)
+        ):
+            raise ValueError("contains_any requires an array of strings")
+        return FactCondition(fact=fact, op=op, value=value)  # type: ignore[arg-type]
+
+    group_keys = [key for key in ("all", "any", "not") if key in definition]
+    if len(group_keys) != 1:
+        raise ValueError("A condition must contain exactly one official condition form")
+    key = group_keys[0]
+    child_data = definition[key]
+    if key == "not":
+        return NotCondition(parse_condition(child_data, depth=depth + 1))
+    if not isinstance(child_data, (list, tuple)):
+        raise ValueError(f"{key} requires an array of conditions")
+    children = tuple(parse_condition(item, depth=depth + 1) for item in child_data)
+    return AllCondition(children) if key == "all" else AnyCondition(children)
+
+
+def _decision_from_text(text: str) -> str:
+    if re.search(r"\bapprove\b", text):
+        return "allow"
+    if re.search(r"\bhold\b", text):
+        return "hold"
+    if re.search(r"\b(decline|block)\b", text):
+        return "block"
+    raise RuleCompilationError("Rule outcome must be APPROVE, HOLD or DECLINE")
+
+
+def _reason_from_text(text: str, *, legacy_amount_rule: bool = False) -> str:
+    phrases = {
+        "account takeover": "ACCOUNT_TAKEOVER",
+        "mule activity": "MULE_ACTIVITY",
+        "social engineering scam": "SOCIAL_ENGINEERING_SCAM",
+        "card testing": "CARD_TESTING",
+        "dormant reactivation": "DORMANT_REACTIVATION",
+        "no fraud reason": "NONE",
+    }
+    for phrase, reason in phrases.items():
+        if phrase in text:
+            return reason
+    if legacy_amount_rule and ("large amount" in text or "large transaction" in text):
+        return "AMOUNT_THRESHOLD"
+    raise RuleCompilationError("Rule reason is not supported")
+
+
+def _threshold(text: str) -> int | None:
+    match = re.search(r"(?:at\s+least\s+(\d+)|(\d+)\s+or\s+more)", text)
+    return None if match is None else int(match.group(1) or match.group(2))
+
+
+def _stop_from_text(text: str) -> bool:
+    if "keep checking the rest" in text or "keep checking" in text:
+        return False
+    if "don't check any further rules" in text or "do not check any further rules" in text:
+        return True
+    return True  # compatibility with the pre-spec amount fixture
+
+
+def parse_english_rule(definition: EnglishRuleLike) -> Rule:
+    """Compile official Task 2 velocity wording and the legacy amount fixture."""
+    text = " ".join(definition.text.lower().replace("’", "'").split())
+    decision = _decision_from_text(text)
+    stop = _stop_from_text(text)
+    freeze = "freeze the account" in text or (
+        "freeze" in text and "do not freeze" not in text
+    )
+
+    outgoing_names = (
+        "transfer" in text
+        and "mfs cash-out" in text
+        and "card payment" in text
+        and "bill payment" in text
+    )
+    if "outgoing payment" in text and outgoing_names:
+        threshold = _threshold(text)
+        window_match = re.search(
+            r"(?:in|during)\s+(?:the\s+)?(\d+)\s+minutes?\s+before", text
+        )
+        if threshold is None or window_match is None:
+            raise RuleCompilationError("Outgoing rule threshold or window is invalid")
+        window = int(window_match.group(1))
+        if window not in {10, 15, 20, 25, 30}:
+            raise RuleCompilationError("Outgoing rule window is not defined")
+        condition = FactCondition(f"f.out_count_{window}m", "gte", threshold)
+        reason = _reason_from_text(text)
+    elif "amount" in text or "large transaction" in text:
+        legacy_match = re.search(r"bdt\s*([0-9][0-9,]*)\s+or\s+more", text)
+        official_match = re.search(
+            r"amount\s+(?:is\s+)?(?:at\s+least\s+(\d+)|(\d+)\s+taka\s+or\s+more)",
+            text,
+        )
+        if legacy_match is not None:
+            condition = FactCondition(
+                "f.amount_minor",
+                "gte",
+                int(legacy_match.group(1).replace(",", "")) * 100,
+            )
+            legacy_amount = True
+        elif official_match is not None:
+            condition = FactCondition(
+                "event.amount",
+                "gte",
+                int(official_match.group(1) or official_match.group(2)),
+            )
+            legacy_amount = False
+        else:
+            raise RuleCompilationError("Amount rule threshold is invalid")
+        reason = _reason_from_text(text, legacy_amount_rule=legacy_amount)
+    else:
+        raise RuleCompilationError("Rule condition is not supported")
+
+    if freeze and decision != "block":
+        raise RuleCompilationError("Only DECLINE rules may freeze an account")
+    try:
+        return Rule.model_validate(
+            {
+                "id": definition.id,
+                "priority": definition.priority,
+                "enabled": definition.enabled,
+                "condition": condition,
+                "decision": decision,
+                "reason": reason,
+                "freeze": freeze,
+                "stop": stop,
+            }
+        )
+    except (TypeError, ValueError) as exc:
+        raise RuleCompilationError("Rule could not be compiled") from exc
+
+
+def parse_english_rules(rules: tuple[EnglishRuleLike, ...]) -> tuple[Rule, ...]:
+    return tuple(parse_english_rule(rule) for rule in rules)
+
+
+def _parse_rule_definition(definition: dict[str, object], index: int) -> Rule:
+    data = dict(definition)
+    if "minimum_amount" in data:
+        minimum = TypeAdapter(NonNegativeInteger).validate_python(data["minimum_amount"])
+        condition = FactCondition("f.amount_minor", "gte", minimum)
+        rule_id = data.get("id", f"amount-{index + 1}")
+        decision = data["decision"]
+        reason = data.get("reason", "AMOUNT_THRESHOLD")
+        freeze = data.get("freeze", False)
+        stop = data.get("stop", True)
+    else:
+        raw_condition = data.get("when")
+        if raw_condition is None:
+            raw_condition = {
+                "fact": data.get("fact"),
+                "op": data.get("operator", data.get("op")),
+                "value": data.get("value"),
+            }
+        condition = parse_condition(raw_condition)
+        action = data.get("then")
+        action_data = action if isinstance(action, dict) else data
+        rule_id = data.get("id", data.get("rule_id"))
+        decision = action_data.get("decision")
+        reason = action_data.get("reason")
+        freeze = action_data.get("freeze", data.get("freeze", False))
+        stop = action_data.get("stop", data.get("stop", True))
+
+    return Rule.model_validate(
+        {
+            "id": rule_id,
+            "priority": data.get("priority"),
+            "enabled": data.get("enabled", True),
+            "condition": condition,
+            "decision": decision,
+            "reason": reason,
+            "freeze": freeze,
+            "stop": stop,
+        }
+    )
 
 
 def parse_rules(definitions: tuple[dict[str, object], ...]) -> tuple[Rule, ...]:
+    """Parse structured rules used by the generic Task 2 interface."""
     return tuple(
-        Rule.model_validate(_normalize_definition(definition, index))
+        _parse_rule_definition(definition, index)
         for index, definition in enumerate(definitions)
     )

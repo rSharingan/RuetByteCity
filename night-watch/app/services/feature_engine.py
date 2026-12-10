@@ -43,7 +43,7 @@ def extract_features(
 
 
 def transaction_amount(event: Event) -> int:
-    return event.amount_minor or 0
+    return event.amount_minor or event.amount or 0
 
 
 def outgoing_count(event: Event, history: Iterable[Event], minutes: int) -> int:
@@ -55,9 +55,10 @@ def outgoing_count(event: Event, history: Iterable[Event], minutes: int) -> int:
     count = 0
     seen_event_ids: set[str] = set()
     for previous in history:
-        if previous.event_id in seen_event_ids or previous.event_id == event.event_id:
+        previous_key = previous.history_key
+        if previous_key in seen_event_ids or previous_key == event.history_key:
             continue
-        seen_event_ids.add(previous.event_id)
+        seen_event_ids.add(previous_key)
         if (
             previous.account_id == event.account_id
             and previous.event_type in OUTGOING_EVENT_TYPES
@@ -67,10 +68,12 @@ def outgoing_count(event: Event, history: Iterable[Event], minutes: int) -> int:
     return count
 
 
-def resolve_facts(event: Event, history: Iterable[Event]) -> dict[str, int]:
+def resolve_facts(event: Event, history: Iterable[Event]) -> dict[str, object]:
     """Calculate all supported facts before the current event is committed."""
     prior_events = tuple(history)
-    facts = {"f.amount_minor": transaction_amount(event)}
+    facts: dict[str, object] = {"f.amount_minor": transaction_amount(event)}
+    if event.amount is not None:
+        facts["event.amount"] = event.amount
     facts.update(
         {
             f"f.out_count_{minutes}m": outgoing_count(

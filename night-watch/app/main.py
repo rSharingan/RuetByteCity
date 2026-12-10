@@ -15,7 +15,7 @@ DEMO_RULES = (
         "id": "rapid-outgoing-transactions",
         "priority": 10,
         "enabled": True,
-        "when": {"fact": "f.out_count_10m", "operator": "gte", "value": 3},
+        "when": {"fact": "f.out_count_10m", "op": "gte", "value": 3},
         "then": {
             "decision": "HOLD",
             "reason": "ACCOUNT_TAKEOVER",
