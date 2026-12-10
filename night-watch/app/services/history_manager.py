@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from app.models.event import Event
 from app.models.response import DecisionResponse
 from app.models.session import SessionState
+from app.services.rule_engine import EvaluationResult
 
 
 class EventConflict(ValueError):
@@ -17,6 +18,7 @@ class ProcessedEvent:
     event: Event
     response: DecisionResponse
     accepted_at: float
+    evaluation: EvaluationResult | None = None
 
     def retry(self, event: Event) -> DecisionResponse:
         if event != self.event:
