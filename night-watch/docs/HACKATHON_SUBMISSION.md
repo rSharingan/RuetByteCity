@@ -1,6 +1,6 @@
 # Night Watch final submission runbook
 
-**Status:** The local package and Render Blueprint passed verification. GitHub's public `main` has moved ahead of the local base, so the release needs reconciliation and a fresh test run before approval to publish and deploy.
+**Status:** The local package and Render Blueprint passed verification. The submission branch integrates upstream main at `d97c484`. Public deployment requires separate approval.
 
 ## Verification on this checkout
 
@@ -11,26 +11,22 @@
 | Single-worker deployment | Blueprint sets one Render instance and passes explicit `--workers 1` to Uvicorn. Auto-deploys are off. |
 | Blueprint schema | Validated locally against Render's published JSON Schema. Account-specific checks in the Render Dashboard are pending. |
 | Local happy path | Five GET /health calls returned HTTP 200 with `{"status":"ok"}`. The seven official Night 0 deliveries passed with zero mismatches on the actual local HTTP server. |
-| Test suite | 176 passed, 0 failed, 0 skipped in 17.94 s. The existing Starlette TestClient deprecation warning remains. |
+| Test suite | 301 passed, 0 failed, 0 skipped in 18.79 s, including 178 official API and component tests and 123 upstream demo tests. The existing Starlette TestClient deprecation warning remains. |
 | Credentials | `.env` and `.env.local` are ignored. No dotenv files requiring secrets were tracked. No Groq key-shaped strings matched in checked source, local tracked history, or the public upstream snapshot and history. |
-| Public deployment | Pending approval, upstream reconciliation, and a successful Render deployment. Public HTTPS, public replay and public latency remain unverified. |
+| Public deployment | Pending approval and a successful Render deployment. Public HTTPS, public replay and public latency remain unverified. |
 
 | Loopback endpoint | Samples | Min | Median | P95 | Max |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| GET /health | 5 | 2.53 ms | 3.09 ms | 39.99 ms | 39.99 ms |
-| POST /decide | 7 | 2.66 ms | 3.62 ms | 87.59 ms | 87.59 ms |
+| GET /health | 5 | 2.99 ms | 3.71 ms | 50.91 ms | 50.91 ms |
+| POST /decide | 7 | 2.67 ms | 3.68 ms | 83.28 ms | 83.28 ms |
 
 These are client-observed loopback times. Sequence 4 includes the intentional gap while waiting for sequence 3. With these sample sizes the nearest-rank P95 is the maximum. They do not characterize public latency or sustained uptime.
 
 ## GitHub release gate
 
-An unauthenticated clone of `rSharingan/RuetByteCity` confirmed public access. The remote `main` was at `6830a34`, while the local worktree was based on `8850127`. All ten changed upstream paths also have local edits. An upstream patch dry-run failed in the three service files `event_processor.py`, `feature_engine.py`, and `history_manager.py` and seven test files. The local worktree and Git index were preserved. [GitHub repository](https://github.com/rSharingan/RuetByteCity)
+The submission branch combines the local banking snapshot (`29fcdfa`) with upstream main (`d97c484`). The official whole-Taka service runs at `app.main:app`. The earlier minor-unit demo and its tests live in `legacy_demo/`. Both suites run with `python -m pytest -q` from `night-watch`. Production integration tests exercise both upstream English velocity phrasings, a mid-session rules update, a retried hold and settlement of an internal transfer.
 
-Before publishing:
-
-1. Reconcile the tested work with upstream `main` on a separate integration branch. Review the overlapping service and test changes with their authors. Rerun the full suite and fixture replay from the merged commit.
-2. Review the exact candidate commit. Include the application, requirements, tests, README, runbook and root `render.yaml`. Ensure the official fixture is available for verification and follow the organizer's distribution rules for event materials. Keep local dotenv files, runtime binaries and logs outside the commit. The credential template contains placeholders.
-3. After approval to publish, push the reviewed commit and verify the commit hash on GitHub. Keep the repository public or ensure the organizer account has access if visibility changes. Deploy the verified commit after deployment approval.
+Before an approved deployment, verify the submission branch SHA on GitHub and select that same revision in Render. Keep the local dotenv file and runtime outside Git. [Submission branch](https://github.com/rSharingan/RuetByteCity/tree/submission/night-watch-integration)
 
 ## Render rollout
 
@@ -38,7 +34,7 @@ I selected **Render Starter in Singapore** for the runbook. It is a paid plan. A
 
 Once approved:
 
-1. In [Render Dashboard](https://dashboard.render.com/), choose **New → Blueprint**. Connect `rSharingan/RuetByteCity` and select the reconciled `main` commit. Select root `render.yaml`. Verify the service is **Web Service**, **Python**, **Singapore**, **Starter**, **one instance**, with auto-deploys **Off**. Confirm the plan cost before applying.
+1. In [Render Dashboard](https://dashboard.render.com/), choose **New → Blueprint**. Connect `rSharingan/RuetByteCity` and select the verified `submission/night-watch-integration` branch. Select root `render.yaml`. Verify the service is **Web Service**, **Python**, **Singapore**, **Starter**, **one instance**, with auto-deploys **Off**. Confirm the plan cost before applying.
 2. Confirm the service root is `night-watch` and the health check path is `/health`. The built-in `PORT` environment variable supplies the listen port. Build and startup commands are:
 
    ```sh

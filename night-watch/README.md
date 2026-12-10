@@ -15,6 +15,8 @@ py -3.11 -m venv .venv
 
 On macOS or Linux, use `python3 -m venv .venv` and `.venv/bin/python`. Run one Uvicorn worker. Night state and replay records are local to the process and are reset on restart.
 
+The full test command also runs the earlier upstream transaction demo in `legacy_demo/`. Its minor-unit API and tests use their own package. The production entry point is `app.main:app`.
+
 ## Deploy behind HTTPS
 
 Use Python 3.11 and the `night-watch` deployment root. Install with `python -m pip install -r requirements.txt`. Set Groq credentials in the host's secret store. Use this start command on a Linux host with a shell:

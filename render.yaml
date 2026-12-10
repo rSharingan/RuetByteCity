@@ -4,7 +4,7 @@ services:
     runtime: python
     plan: starter
     region: singapore
-    branch: main
+    branch: submission/night-watch-integration
     rootDir: night-watch
     numInstances: 1
     autoDeployTrigger: "off"
