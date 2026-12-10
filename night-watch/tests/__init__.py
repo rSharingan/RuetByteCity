@@ -1,4 +1,28 @@
-"""Night Watch tests and a shared example transaction."""
+"""Shared Night Watch test helpers."""
+
+import pytest
+
+from app.models.event import Event
+from app.services import event_processor
+from app.services.feature_engine import TransactionFeatures
+from app.services.history_manager import ProcessedEvent
+
+
+def record_feature_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[str, tuple[str, ...]]]:
+    """Record the history supplied to each real feature extraction."""
+    calls: list[tuple[str, tuple[str, ...]]] = []
+    extract_features = event_processor.extract_features
+
+    def record(
+        event: Event, prior_events: tuple[ProcessedEvent, ...]
+    ) -> TransactionFeatures:
+        calls.append((event.event_id, tuple(record.event.event_id for record in prior_events)))
+        return extract_features(event, prior_events)
+
+    monkeypatch.setattr(event_processor, "extract_features", record)
+    return calls
 
 
 def transaction(**overrides: object) -> dict[str, object]:

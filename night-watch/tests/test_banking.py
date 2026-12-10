@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.services import event_processor
-from tests import transaction
+from tests import record_feature_history, transaction
 
 
 def test_hold_expiry_and_retry() -> None:
@@ -28,6 +28,8 @@ def test_hold_expiry_and_retry() -> None:
 
 
 def test_failed_commit_leaves_state_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = record_feature_history(monkeypatch)
+
     def fail(*args: object, **kwargs: object) -> None:
         raise RuntimeError("Simulated failure preparing the next state")
 
@@ -41,5 +43,11 @@ def test_failed_commit_leaves_state_unchanged(monkeypatch: pytest.MonkeyPatch) -
 
         assert processor._state is previous
         assert not (previous.sessions or previous.events or previous.holds)
+        next_payload = transaction(event_id="evt-002")
+        next_response = client.post("/decide", json=next_payload)
+        assert (next_response.status_code, next_response.json()) == (200, {"decision": "allow"})
+        assert calls == [("evt-001", ()), ("evt-002", ())]
+
         response = client.post("/decide", json=payload)
         assert (response.status_code, response.json()) == (200, {"decision": "hold"})
+        assert calls[2:] == [("evt-001", ("evt-002",))]

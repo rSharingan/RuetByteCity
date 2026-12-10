@@ -9,8 +9,8 @@ from app.models.event import Event
 from app.models.response import DecisionResponse
 from app.models.session import SessionState
 from app.services.banking_engine import prepare_hold
-from app.services.feature_engine import transaction_amount
-from app.services.history_manager import ProcessedEvent
+from app.services.feature_engine import extract_features
+from app.services.history_manager import ProcessedEvent, session_history
 from app.services.hold_manager import Hold
 from app.services.rule_engine import evaluate
 from app.services.rule_parser import AmountRule
@@ -44,12 +44,14 @@ class EventProcessor:
                 return previous.retry(event)
 
             session = session_for_event(state.sessions.get(event.session_id), event)
-            session = append_event(session, event.event_id)
-            decision = evaluate(transaction_amount(event), self._rules)
+            prior_events = session_history(session, state.events)
+            features = extract_features(event, prior_events)
+            decision = evaluate(features.amount_minor, self._rules)
             response = DecisionResponse(decision=decision)
             hold = prepare_hold(decision, self._clock)
             holds = state.holds if hold is None else {**state.holds, event.event_id: hold}
 
+            session = append_event(session, event.event_id)
             self._state = _State(
                 sessions={**state.sessions, event.session_id: session},
                 events={**state.events, event.event_id: ProcessedEvent(event, response)},
