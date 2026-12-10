@@ -1,13 +1,19 @@
-"""Define the health and decision endpoints."""
+"""Night Watch HTTP endpoints and official JSON validation errors."""
 
-from fastapi import APIRouter, HTTPException, Request, status
+import asyncio
+import json
+from decimal import Decimal, InvalidOperation
 
-from app.models.event import Event
-from app.models.response import DecisionResponse
-from app.services.history_manager import EventConflict
-from app.services.session_manager import SessionConflict
+from fastapi import APIRouter, Request, Response
+
+from app.models.response import ApiError, DecisionResponse, HttpReply
+from app.services.sequence_manager import REQUEST_BUDGET_SECONDS
 
 router = APIRouter()
+
+
+def invalid_number(value: str) -> None:
+    raise ValueError(f"Invalid JSON number: {value}")
 
 
 @router.get("/health")
@@ -18,12 +24,28 @@ def health() -> dict[str, str]:
 @router.post(
     "/decide",
     response_model=DecisionResponse,
-    responses={409: {"description": "Event ID or session ownership conflict"}},
+    responses={
+        400: {"description": "Malformed or invalid event"},
+        409: {"description": "Payload mismatch or stale sequence"},
+        422: {"description": "Ruleset compilation failed"},
+    },
 )
-def decide(event: Event, request: Request) -> DecisionResponse:
+async def decide(request: Request) -> Response:
+    arrived_at = asyncio.get_running_loop().time()
     try:
-        return request.app.state.processor.process(event)
-    except (EventConflict, SessionConflict) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
-        ) from exc
+        async with asyncio.timeout_at(arrived_at + REQUEST_BUDGET_SECONDS):
+            body = await request.body()
+        payload = json.loads(body, parse_constant=invalid_number, parse_float=Decimal)
+    except (TimeoutError, UnicodeError, ValueError, InvalidOperation, RecursionError):
+        reply = HttpReply.error("MALFORMED_JSON")
+    else:
+        if not isinstance(payload, dict):
+            reply = HttpReply.error("MALFORMED_JSON")
+        else:
+            try:
+                reply = await request.app.state.processor.process(payload, arrived_at)
+            except ApiError as exc:
+                reply = HttpReply.error(exc.code)
+            except RecursionError:
+                reply = HttpReply.error("MALFORMED_JSON")
+    return Response(content=reply.body, status_code=reply.status, media_type="application/json")

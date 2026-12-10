@@ -1,19 +1,27 @@
-"""Read and validate application-owned amount rule definitions."""
+"""Models for the rule desk's English ruleset envelope."""
 
-from typing import Annotated, Literal
+from pydantic import BaseModel, ConfigDict
 
-from pydantic import BaseModel, ConfigDict, Field
-
-PositiveInteger = Annotated[int, Field(gt=0)]
+from app.models.response import BankDecision, RuleReason
 
 
-class AmountRule(BaseModel):
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-
-    priority: PositiveInteger
-    minimum_amount: PositiveInteger
-    decision: Literal["hold", "block"]
+class RulesInput(BaseModel):
+    model_config = ConfigDict(strict=True, frozen=True, extra="ignore")
 
 
-def parse_rules(definitions: tuple[dict[str, object], ...]) -> tuple[AmountRule, ...]:
-    return tuple(AmountRule.model_validate(definition) for definition in definitions)
+class DefaultOutcome(RulesInput):
+    decision: BankDecision
+    reason: RuleReason
+
+
+class EnglishRule(RulesInput):
+    id: str
+    priority: int
+    enabled: bool
+    text: str
+
+
+class EnglishRuleset(RulesInput):
+    version: str
+    default: DefaultOutcome
+    rules: list[EnglishRule]

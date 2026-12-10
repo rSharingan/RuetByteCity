@@ -1,34 +1,72 @@
 # Night Watch
 
-Night Watch is a real-time banking fraud detection and decision engine for a hackathon demo. It uses Python, FastAPI, Pydantic, Uvicorn, and Pytest. Run it with one application worker. Sessions, event history, and simulated holds are stored in memory and reset on restart.
+Night Watch is a FastAPI service for the RUET Byte City hackathon. It accepts the official event envelope, orders events by night and sequence, and commits banking effects together with the response used for replay. Money responses report available balance in whole Taka.
 
-## Setup
+## Run locally
 
-From the `night-watch` directory, run these commands in PowerShell:
+Use Python 3.11 or newer. If this checkout already has `.venv`, select `.venv\Scripts\python.exe` with **Python: Select Interpreter** in VS Code and use the last two commands below. For a fresh environment, run all four commands from `night-watch` in PowerShell:
 
 ```powershell
-python -m venv .venv
+py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m uvicorn app.main:app
+.\.venv\Scripts\python.exe -m pytest -q
 ```
 
-On macOS or Linux, use `.venv/bin/python` in place of `.\.venv\Scripts\python.exe`.
+On macOS or Linux, use `python3 -m venv .venv` and `.venv/bin/python`. Run one Uvicorn worker. Night state and replay records are local to the process and are reset on restart.
 
-Open [the health endpoint](http://127.0.0.1:8000/health) to see `{"status":"ok"}` or use the [interactive API docs](http://127.0.0.1:8000/docs) to try `POST /decide`.
+## Deploy behind HTTPS
 
-## Example transaction
+Use Python 3.11 and the `night-watch` deployment root. Install with `python -m pip install -r requirements.txt`. Set Groq credentials in the host's secret store. Use this start command on a Linux host with a shell:
 
-```json
-{
-  "event_id": "evt-001",
-  "session_id": "session-001",
-  "event_type": "transaction",
-  "account_id": "account-001",
-  "amount_minor": 250000,
-  "currency": "BDT"
-}
+```sh
+exec python -m uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-8000}" --workers 1
 ```
 
-This returns HTTP 200 with `{"decision":"allow"}`. The demo holds transactions at BDT 10,000 or more for five minutes and blocks transactions at BDT 50,000 or more. Holds are simulated locally. An identical retry returns the original decision. Reusing an event ID with a different payload or using a session ID with a different account returns HTTP 409.
+Configure one instance and one worker, with a public HTTPS ingress terminating TLS. Point the platform's HTTP health check at `GET /health`. Expect HTTP 200 and `{"status":"ok"}`. Forward `POST /decide` to the same instance and give ingress a response timeout above eight seconds. Keep the instance running and avoid restarting or replacing it during a night. A restart loses accounts, holds, sequencing, cached replies, and active rules. [TLS proxy guidance](https://fastapi.tiangolo.com/deployment/https/)
 
-Run the test suite from `night-watch` with `python -m pytest` using the virtual environment's Python.
+See the [Render submission runbook](docs/HACKATHON_SUBMISSION.md) for the Blueprint, repository release gate, and public Night 0 probe. The [final readiness report](docs/FINAL_SUBMISSION_READINESS.md) records the banking and deadline checks.
+
+## Groq rule compilation
+
+The service loads the project-local `.env` when it starts. Keep an existing file. For a new checkout, copy [.env.example](.env.example) to `.env` and populate authorized Groq credentials. Supported names include `api_key1` and other numbered equivalents, `GROQ_API_KEY_1` and its numbered equivalents, and `GROQ_API_KEY`. The default Groq-hosted model is `qwen/qwen3.8-27b`. See [key selection and quota handling](docs/API_KEY_MANAGEMENT.md).
+
+To run the fixture without spending provider quota:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q tests/test_night_0.py
+```
+
+## API and sequencing
+
+- `GET /health` returns HTTP 200 with `{"status":"ok"}`.
+- `POST /decide` accepts all 15 official event types. Start each night with `SESSION_START` at seq 1. Subsequent events identify the night and slot using `session_id` and `seq`. For the full wire format, see the [Problem Statement](Night_Watch_Problem_Statement.pdf).
+- Events use strict types, integer whole Taka and Bangladesh timestamps at whole-second precision. Unlisted fields are ignored for validation and processing. Replay compares the complete parsed JSON payload, including unknown fields and timestamps, independently of object key order.
+- Each night has its own pending queue and committed history. After the configured gap wait, the worker advances to the smallest buffered sequence. Late deliveries of skipped slots return `STALE_SEQ`. Body reading, validation, sequence waits and compilation share a cutoff of 6.8 seconds from when the API handler starts. The remaining time is available for final response handling and network overhead.
+- Responses and compilation failures are cached as status and serialized JSON. Identical in-flight requests share one result. A changed payload for a committed or pending slot returns `PAYLOAD_MISMATCH`. Validation errors do not claim a slot.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    route["POST /decide"] --> identity["Canonical payload and slot identity"]
+    identity --> validation["Official event and account validation"]
+    identity --> replay["Return or join an existing reply"]
+    validation --> queue["Per-night ordered queue"]
+    queue --> processor["EventProcessor"]
+    processor --> compiler["Local parser and centralized Groq compiler"]
+    processor --> bank["Banking actions and analyst verdicts"]
+    bank --> rules["Active compiled evaluator"]
+    compiler --> history["Night history and response cache"]
+    bank --> history
+    processor --> history
+    history --> reply["Committed ledger and original HTTP response"]
+```
+
+`SESSION_START` opens the session and initializes accounts and configuration. `SESSION_END` acknowledges and retains replay state. The hybrid compiler tries the deterministic parser first and sends unresolved rules to Groq for validated translation. The evaluator uses historical features and banking facts locally. A failed start leaves the session with its configured default. A failed update keeps the previous active ruleset. Both failures consume their sequence and replay the original `422 COMPILATION_FAILED`.
+
+The ledger stores posted and reserved balances, hold history, freeze state and confirmed payees. Capture finalizes a debit from a reservation and credits an internal receiver when applicable. Analyst capacity counts holds issued in each dated Dhaka hour, including holds resolved during that hour. Open holds remain reserved through elapsed time and SESSION_END. [The implementation report](docs/BANKING_ACTIONS_IMPLEMENTATION_REPORT.md) describes the ledger, atomic publication and verification status.
+
+## Night 0
+
+`tests/test_night_0.py` replays the official fixture through the production application when `Night_Watch_Night_0.json` is present. It checks the seq 4-before-3 wave, the seq 6 HOLD and 65,000 Taka available, and all four graded facts. [Verification and benchmark results](docs/AI_RULE_COMPILER_IMPLEMENTATION_REPORT.md)
