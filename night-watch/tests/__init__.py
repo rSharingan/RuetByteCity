@@ -16,10 +16,10 @@ def record_feature_history(
     extract_features = event_processor.extract_features
 
     def record(
-        event: Event, prior_events: tuple[ProcessedEvent, ...]
+        event: Event, prior_events: tuple[ProcessedEvent, ...], *, now: float
     ) -> TransactionFeatures:
         calls.append((event.event_id, tuple(record.event.event_id for record in prior_events)))
-        return extract_features(event, prior_events)
+        return extract_features(event, prior_events, now=now)
 
     monkeypatch.setattr(event_processor, "extract_features", record)
     return calls

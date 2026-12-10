@@ -19,7 +19,10 @@ def test_health_and_allow() -> None:
     "payload",
     [
         {},
+        [],
+        None,
         transaction(event_id="  "),
+        transaction(event_id="\u2003\t"),
         transaction(session_id=""),
         transaction(account_id=123),
         transaction(amount_minor=0),
@@ -32,6 +35,29 @@ def test_health_and_allow() -> None:
         transaction(unknown_field="unexpected"),
     ],
 )
-def test_invalid_event(payload: dict[str, object]) -> None:
+def test_invalid_event(payload: object) -> None:
     with TestClient(app) as client:
         assert client.post("/decide", json=payload).status_code == 422
+
+
+def test_malformed_json_does_not_reserve_event_id() -> None:
+    with TestClient(app) as client:
+        invalid = client.post(
+            "/decide",
+            content='{"event_id":"evt-001",',
+            headers={"Content-Type": "application/json"},
+        )
+        assert invalid.status_code == 422
+        response = client.post("/decide", json=transaction())
+        assert (response.status_code, response.json()) == (200, {"decision": "allow"})
+
+
+def test_large_integer_amounts_are_kept_exact() -> None:
+    amount = 10**350
+    with TestClient(app) as client:
+        for event_id, value in (("evt-001", amount), ("evt-002", amount + 1)):
+            response = client.post(
+                "/decide", json=transaction(event_id=event_id, amount_minor=value)
+            )
+            assert (response.status_code, response.json()) == (200, {"decision": "block"})
+        assert app.state.processor._state.events["evt-002"].event.amount_minor == amount + 1
