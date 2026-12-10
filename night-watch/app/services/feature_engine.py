@@ -28,11 +28,11 @@ def extract_features(
     event: Event, prior_events: tuple[ProcessedEvent, ...], *, now: float
 ) -> TransactionFeatures:
     """Summarize prior amounts, rounding the average down to whole minor units."""
-    prior_amounts = tuple(record.event.amount_minor for record in prior_events)
+    prior_amounts = tuple(transaction_amount(record.event) for record in prior_events)
     count = len(prior_amounts)
     window_start = now - RECENT_WINDOW_SECONDS
     return TransactionFeatures(
-        amount_minor=event.amount_minor,
+        amount_minor=transaction_amount(event),
         prior_event_count=count,
         prior_avg_amount_minor=sum(prior_amounts) // count if count else None,
         prior_max_amount_minor=max(prior_amounts, default=None),

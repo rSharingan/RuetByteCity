@@ -24,6 +24,7 @@ def _nonblank(value: str) -> str:
 
 NonBlankString = Annotated[str, AfterValidator(_nonblank)]
 NonNegativeInteger = Annotated[int, Field(strict=True, ge=0)]
+PositiveInteger = Annotated[int, Field(strict=True, gt=0)]
 
 
 @dataclass(frozen=True)
@@ -57,7 +58,7 @@ class Rule(BaseModel):
     )
 
     id: NonBlankString
-    priority: int
+    priority: PositiveInteger
     enabled: bool = True
     condition: Condition
     decision: Literal["allow", "hold", "block"]
@@ -249,6 +250,10 @@ def parse_english_rules(rules: tuple[EnglishRuleLike, ...]) -> tuple[Rule, ...]:
 def _parse_rule_definition(definition: dict[str, object], index: int) -> Rule:
     data = dict(definition)
     if "minimum_amount" in data:
+        allowed = {
+            "id", "priority", "enabled", "minimum_amount", "decision",
+            "reason", "freeze", "stop",
+        }
         minimum = TypeAdapter(NonNegativeInteger).validate_python(data["minimum_amount"])
         condition = FactCondition("f.amount_minor", "gte", minimum)
         rule_id = data.get("id", f"amount-{index + 1}")
@@ -257,6 +262,14 @@ def _parse_rule_definition(definition: dict[str, object], index: int) -> Rule:
         freeze = data.get("freeze", False)
         stop = data.get("stop", True)
     else:
+        allowed = (
+            {"id", "rule_id", "priority", "enabled", "when", "then"}
+            if "when" in data
+            else {
+                "id", "rule_id", "priority", "enabled", "fact", "operator",
+                "op", "value", "decision", "reason", "freeze", "stop",
+            }
+        )
         raw_condition = data.get("when")
         if raw_condition is None:
             raw_condition = {
@@ -273,18 +286,18 @@ def _parse_rule_definition(definition: dict[str, object], index: int) -> Rule:
         freeze = action_data.get("freeze", data.get("freeze", False))
         stop = action_data.get("stop", data.get("stop", True))
 
-    return Rule.model_validate(
-        {
-            "id": rule_id,
-            "priority": data.get("priority"),
-            "enabled": data.get("enabled", True),
-            "condition": condition,
-            "decision": decision,
-            "reason": reason,
-            "freeze": freeze,
-            "stop": stop,
-        }
-    )
+    rule_data = {
+        "id": rule_id,
+        "priority": data.get("priority"),
+        "enabled": data.get("enabled", True),
+        "condition": condition,
+        "decision": decision,
+        "reason": reason,
+        "freeze": freeze,
+        "stop": stop,
+    }
+    rule_data.update({key: data[key] for key in set(data) - allowed})
+    return Rule.model_validate(rule_data)
 
 
 def parse_rules(definitions: tuple[dict[str, object], ...]) -> tuple[Rule, ...]:

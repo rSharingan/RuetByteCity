@@ -108,3 +108,10 @@ class Event(BaseModel):
         if self.seq is None:
             raise ValueError("Official events require seq when event_id is absent")
         return f"{self.session_id}:{self.seq}"
+
+    def model_dump(self, *args: object, **kwargs: object) -> dict[str, Any]:
+        """Keep the original transaction serialization stable for idempotency callers."""
+        if self.event_type == "transaction":
+            kwargs.setdefault("exclude_none", True)
+            kwargs.setdefault("exclude_defaults", True)
+        return super().model_dump(*args, **kwargs)  # type: ignore[arg-type]
