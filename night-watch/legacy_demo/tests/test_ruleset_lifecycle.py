@@ -5,8 +5,8 @@ from threading import Barrier
 
 from fastapi.testclient import TestClient
 
-from app.main import app
-from tests import fraud_event
+from legacy_demo.app.main import app
+from legacy_demo.tests import fraud_event
 
 ACK = {
     "decision": "ACK",

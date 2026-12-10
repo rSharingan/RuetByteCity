@@ -1,51 +1,43 @@
-"""Test rule validation, precedence, and amount boundaries."""
+"""Exercise the compiler boundary and ruleset activation without English parsing."""
 
-import pytest
-from pydantic import ValidationError
+from fastapi.testclient import TestClient
 
-from app.main import DEMO_RULES
-from app.services.rule_compiler import compile_rules
-from app.services.rule_engine import evaluate
-from app.services.rule_parser import parse_rules
+from app.main import create_app
+from app.services.rule_engine import RuleEvaluation
+from tests import ACK, event, ruleset, send, start
 
 
-@pytest.mark.parametrize(
-    ("amount", "decision"),
-    [(999_999, "allow"), (1_000_000, "hold"), (4_999_999, "hold"), (5_000_000, "block")],
-)
-def test_decision_boundaries(amount: int, decision: str) -> None:
-    rules = compile_rules(parse_rules(DEMO_RULES[::-1]))
-    assert evaluate(amount, rules) == decision
+class FakeRules:
+    def evaluate(self, event, context):
+        return RuleEvaluation("DECLINE", ("ACCOUNT_TAKEOVER",), ("test-rule",))
 
 
-def test_invalid_rule_definitions_are_rejected() -> None:
-    with pytest.raises(ValidationError):
-        parse_rules(({"priority": 1, "minimum_amount": -1, "decision": "hold"},))
-    with pytest.raises(ValueError, match="IDs must be unique"):
-        compile_rules(parse_rules((DEMO_RULES[0], DEMO_RULES[0])))
+class FakeCompiler:
+    def __init__(self):
+        self.calls = []
+
+    def compile(self, rules):
+        self.calls.append(rules)
+        return FakeRules()
 
 
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {"priority": True},
-        {"priority": 0},
-        {"minimum_amount": "1000000"},
-        {"minimum_amount": 1000000.0},
-        {"decision": "freeze"},
-        {"unexpected_field": 1},
-    ],
-)
-def test_rule_definitions_require_strict_fields(overrides: dict[str, object]) -> None:
-    with pytest.raises(ValidationError):
-        parse_rules(({**DEMO_RULES[0], **overrides},))
+def test_injected_compiler_and_evaluation_metadata():
+    compiler = FakeCompiler()
+    with TestClient(create_app(compiler=compiler)) as client:
+        payload = start(rules=ruleset(enabled=True))
+        assert send(client, payload).json() == ACK
+        result = send(client, event("TRANSFER")).json()
+        assert result["decision"] == "DECLINE"
+        assert result["matched_rules"] == ["test-rule"]
+        assert result["reason_codes"] == ["ACCOUNT_TAKEOVER"]
+        assert send(client, payload).json() == ACK
+        assert len(compiler.calls) == 1
+        assert compiler.calls[0].rules[0].text == "English rule"
 
 
-def test_first_matching_priority_wins_even_with_overlapping_thresholds() -> None:
-    definitions = (
-        {"priority": 20, "minimum_amount": 10, "decision": "block"},
-        {"priority": 5, "minimum_amount": 20, "decision": "hold"},
-    )
-    rules = compile_rules(parse_rules(definitions))
-    assert [evaluate(amount, rules) for amount in (9, 10, 20)] == ["allow", "block", "hold"]
-    assert evaluate(20, compile_rules(parse_rules(()))) == "allow"
+def test_disabled_rules_allow_the_configured_default():
+    rules = ruleset("DECLINE", enabled=True)
+    rules["rules"][0]["enabled"] = False
+    with TestClient(create_app()) as client:
+        assert send(client, start(rules=rules)).json() == ACK
+        assert send(client, event("TRANSFER")).json()["decision"] == "DECLINE"

@@ -7,13 +7,13 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from app.main import app
-from app.models.event import Event
-from app.services.event_processor import EventProcessor
-from app.services.feature_engine import outgoing_count, resolve_facts
-from app.services.rule_compiler import compile_rules
-from app.services.rule_engine import evaluate_condition, evaluate_rules
-from app.services.rule_parser import (
+from legacy_demo.app.main import app
+from legacy_demo.app.models.event import Event
+from legacy_demo.app.services.event_processor import EventProcessor
+from legacy_demo.app.services.feature_engine import outgoing_count, resolve_facts
+from legacy_demo.app.services.rule_compiler import compile_rules
+from legacy_demo.app.services.rule_engine import evaluate_condition, evaluate_rules
+from legacy_demo.app.services.rule_parser import (
     FactCondition,
     parse_condition,
     parse_english_rule,

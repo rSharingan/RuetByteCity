@@ -1,17 +1,19 @@
-"""Define the health and decision endpoints."""
+"""Night Watch HTTP endpoints and official JSON validation errors."""
 
-from fastapi import APIRouter, HTTPException, Request, status
-from fastapi.responses import JSONResponse
-from pydantic import ValidationError
+import asyncio
+import json
+from decimal import Decimal, InvalidOperation
 
-from app.models.event import Event
-from app.models.response import DecisionResponse
-from app.models.session import RulesUpdate, SessionStart
-from app.services.event_processor import SequenceConflict
-from app.services.history_manager import EventConflict
-from app.services.session_manager import SessionConflict
+from fastapi import APIRouter, Request, Response
+
+from app.models.response import ApiError, DecisionResponse, HttpReply
+from app.services.sequence_manager import REQUEST_BUDGET_SECONDS
 
 router = APIRouter()
+
+
+def invalid_number(value: str) -> None:
+    raise ValueError(f"Invalid JSON number: {value}")
 
 
 @router.get("/health")
@@ -21,31 +23,29 @@ def health() -> dict[str, str]:
 
 @router.post(
     "/decide",
-    response_model=None,
-    responses={409: {"description": "Event ID or session ownership conflict"}},
+    response_model=DecisionResponse,
+    responses={
+        400: {"description": "Malformed or invalid event"},
+        409: {"description": "Payload mismatch or stale sequence"},
+        422: {"description": "Ruleset compilation failed"},
+    },
 )
-def decide(payload: dict[str, object], request: Request) -> DecisionResponse | JSONResponse:
+async def decide(request: Request) -> Response:
+    arrived_at = asyncio.get_running_loop().time()
     try:
-        event_type = payload.get("type")
-        if event_type == "SESSION_START":
-            result = request.app.state.processor.process_session_start(
-                SessionStart.model_validate(payload)
-            )
-            return JSONResponse(status_code=result.status_code, content=result.body)
-        if event_type == "RULES_UPDATE":
-            result = request.app.state.processor.process_rules_update(
-                RulesUpdate.model_validate(payload)
-            )
-            return JSONResponse(status_code=result.status_code, content=result.body)
-
-        event = Event.model_validate(payload)
-        return request.app.state.processor.process(event)
-    except ValidationError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=exc.errors(include_context=False),
-        ) from exc
-    except (EventConflict, SessionConflict, SequenceConflict) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
-        ) from exc
+        async with asyncio.timeout_at(arrived_at + REQUEST_BUDGET_SECONDS):
+            body = await request.body()
+        payload = json.loads(body, parse_constant=invalid_number, parse_float=Decimal)
+    except (TimeoutError, UnicodeError, ValueError, InvalidOperation, RecursionError):
+        reply = HttpReply.error("MALFORMED_JSON")
+    else:
+        if not isinstance(payload, dict):
+            reply = HttpReply.error("MALFORMED_JSON")
+        else:
+            try:
+                reply = await request.app.state.processor.process(payload, arrived_at)
+            except ApiError as exc:
+                reply = HttpReply.error(exc.code)
+            except RecursionError:
+                reply = HttpReply.error("MALFORMED_JSON")
+    return Response(content=reply.body, status_code=reply.status, media_type="application/json")

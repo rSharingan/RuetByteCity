@@ -1,20 +1,34 @@
-"""Check ownership and prepare new sessions."""
+"""Initialize an isolated night and validate its account references."""
 
-from app.models.event import Event
+from app.models.event import MoneyEvent, OfficialEvent, SessionStart, Transfer
+from app.models.ledger import LedgerState
+from app.models.response import ApiError
 from app.models.session import SessionState
+from app.services.rule_engine import DefaultRules
 
 
-class SessionConflict(ValueError):
-    """A session ID already belongs to another account."""
+def create_session(event: SessionStart) -> SessionState:
+    return SessionState(
+        session_id=event.session_id,
+        config=event.config,
+        customer_accounts={
+            account.customer_id: account.account_id for account in event.config.accounts
+        },
+        ledger=LedgerState.open(event.config.accounts),
+        rules=DefaultRules(event.config.rules.default),
+    )
 
 
-def session_for_event(existing: SessionState | None, event: Event) -> SessionState:
-    if existing is None:
-        return SessionState(session_id=event.session_id, account_id=event.account_id)
-    if existing.config is not None:
-        if event.account_id not in {account.account_id for account in existing.accounts}:
-            raise SessionConflict("Account is not configured for this session")
-        return existing
-    if existing.account_id != event.account_id:
-        raise SessionConflict("Session belongs to a different account")
-    return existing
+def validate_account_references(session: SessionState, event: OfficialEvent) -> None:
+    if not isinstance(event, MoneyEvent):
+        return
+    if event.account_id not in session.accounts:
+        raise ApiError("UNKNOWN_ACCOUNT")
+    if isinstance(event, Transfer) and event.rail == "INTERNAL":
+        receiver = event.counterparty.account_id
+        if receiver not in session.accounts:
+            raise ApiError("UNKNOWN_ACCOUNT")
+        if receiver == event.account_id:
+            raise ApiError("INVALID_FIELD")
+    if session.customer_accounts.get(event.customer.id) != event.account_id:
+        raise ApiError("INVALID_FIELD")

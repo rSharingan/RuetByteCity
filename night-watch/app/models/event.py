@@ -1,117 +1,223 @@
-"""Validate incoming fraud events."""
+"""Official Night Watch event schema and request validation."""
 
-from datetime import UTC, datetime
-from typing import Annotated, Any, Literal
+import re
+from datetime import date, datetime
+from typing import Annotated, Literal
 
-from pydantic import (
-    AfterValidator,
-    AliasChoices,
-    BaseModel,
-    ConfigDict,
-    Field,
-    field_validator,
-    model_validator,
-)
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
-DEFAULT_OCCURRED_AT = datetime(1970, 1, 1, tzinfo=UTC)
+from app.models.response import ApiError
+from app.services.rule_parser import EnglishRuleset
 
 
-def require_nonblank(value: str) -> str:
-    if not value.strip():
-        raise ValueError("Identifier must not be blank")
+def bangladesh_time(value: str) -> str:
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\+06:00", value):
+        raise ValueError("Expected Bangladesh time with whole seconds")
+    datetime.fromisoformat(value)
     return value
 
 
-Identifier = Annotated[str, AfterValidator(require_nonblank)]
+def calendar_date(value: str) -> str:
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        raise ValueError("Expected a calendar date")
+    date.fromisoformat(value)
+    return value
 
 
-class Event(BaseModel):
-    # Official events contain type-specific fields.  Task 2 only consumes the
-    # common envelope and account/time fields, so retain the remaining fields
-    # for dotted event-fact resolution without taking ownership of every event
-    # handler in this model.
-    model_config = ConfigDict(strict=True, frozen=True, extra="allow")
+Timestamp = Annotated[str, AfterValidator(bangladesh_time)]
+CalendarDate = Annotated[str, AfterValidator(calendar_date)]
+PositiveInt = Annotated[int, Field(gt=0)]
+NonnegativeInt = Annotated[int, Field(ge=0)]
+Memo = str | None
 
-    event_id: Identifier | None = None
-    session_id: Identifier
-    seq: Annotated[int, Field(ge=0)] | None = None
-    event_type: str = Field(validation_alias=AliasChoices("event_type", "type"))
-    account_id: Identifier
-    occurred_at: datetime = Field(
-        default=DEFAULT_OCCURRED_AT,
-        validation_alias=AliasChoices("occurred_at", "timestamp", "event_time", "ts"),
-    )
-    amount_minor: Annotated[int, Field(gt=0)] | None = None
-    amount: Annotated[int, Field(gt=0)] | None = None
-    currency: Literal["BDT"] | None = None
-    received_at: datetime | None = None
-    customer: dict[str, Any] | None = None
 
-    @model_validator(mode="before")
-    @classmethod
-    def reject_unknown_legacy_transaction_fields(cls, value: object) -> object:
-        """Keep the original prototype contract strict while accepting official fields."""
-        if isinstance(value, dict) and value.get("event_type") == "transaction":
-            allowed = {
-                "event_id",
-                "session_id",
-                "seq",
-                "event_type",
-                "account_id",
-                "occurred_at",
-                "timestamp",
-                "event_time",
-                "ts",
-                "amount_minor",
-                "currency",
-                "received_at",
-            }
-            if set(value) - allowed:
-                raise ValueError("Legacy transactions do not accept unknown fields")
-        return value
+class InputModel(BaseModel):
+    model_config = ConfigDict(strict=True, frozen=True, extra="ignore")
 
-    @field_validator("occurred_at", "received_at", mode="before")
-    @classmethod
-    def parse_occurred_at(cls, value: object) -> object:
-        if isinstance(value, str):
-            try:
-                return datetime.fromisoformat(value.replace("Z", "+00:00"))
-            except ValueError as exc:
-                raise ValueError("occurred_at must be an ISO-8601 timestamp") from exc
-        return value
 
-    @field_validator("event_type")
-    @classmethod
-    def validate_event_type(cls, value: str) -> str:
-        if value == "transaction" or (
-            value and all(character.isupper() or character == "_" for character in value)
-        ):
-            return value
-        raise ValueError("Event type must be 'transaction' or an uppercase identifier")
+class Customer(InputModel):
+    id: str
+    segment: Literal["STUDENT", "SALARIED", "BUSINESS", "ELDERLY", "EXPAT_FAMILY", "GENERAL"]
+    age_band: Literal["18-25", "26-35", "36-45", "46-59", "60+"]
+    account_age_days: NonnegativeInt
+    last_active_days: NonnegativeInt
+    avg_monthly_out: NonnegativeInt
+    home_geo: str
+
+
+class Beneficiary(InputModel):
+    account_id: str
+    bank: str
+    name: str
+
+
+class Counterparty(Beneficiary):
+    first_seen: CalendarDate | None
+
+
+class Merchant(InputModel):
+    id: str
+    category: str
+    country: str
+
+
+class AccountConfig(InputModel):
+    account_id: str
+    customer_id: str
+    balance: NonnegativeInt
+
+
+class NightConfig(InputModel):
+    night_start: Timestamp
+    night_end: Timestamp
+    hold_capacity_per_hour: NonnegativeInt
+    gap_timeout_ms: NonnegativeInt
+    accounts: list[AccountConfig]
+    rules: EnglishRuleset
 
     @model_validator(mode="after")
-    def validate_legacy_transaction(self) -> "Event":
-        """Keep the original transaction request contract strict."""
-        if self.event_type == "transaction" and (
-            self.amount_minor is None or self.currency is None
-        ):
-            raise ValueError("Legacy transactions require amount_minor and currency")
-        if self.occurred_at.tzinfo is None:
-            object.__setattr__(self, "occurred_at", self.occurred_at.replace(tzinfo=UTC))
+    def validate_night(self) -> "NightConfig":
+        if self.night_end <= self.night_start:
+            raise ValueError("Night end must follow night start")
+        if len({item.account_id for item in self.accounts}) != len(self.accounts):
+            raise ValueError("Account IDs must be unique within a night")
+        if len({item.customer_id for item in self.accounts}) != len(self.accounts):
+            raise ValueError("Each customer has one account")
         return self
 
-    @property
-    def history_key(self) -> str:
-        """Return the legacy id or the official (session, seq) identity."""
-        if self.event_id is not None:
-            return self.event_id
-        if self.seq is None:
-            raise ValueError("Official events require seq when event_id is absent")
-        return f"{self.session_id}:{self.seq}"
 
-    def model_dump(self, *args: object, **kwargs: object) -> dict[str, Any]:
-        """Keep the original transaction serialization stable for idempotency callers."""
-        if self.event_type == "transaction":
-            kwargs.setdefault("exclude_none", True)
-            kwargs.setdefault("exclude_defaults", True)
-        return super().model_dump(*args, **kwargs)  # type: ignore[arg-type]
+class Event(InputModel):
+    session_id: str
+    seq: PositiveInt
+    type: str
+    ts: Timestamp
+    received_at: Timestamp
+
+    @model_validator(mode="after")
+    def validate_envelope(self) -> "Event":
+        if (self.seq == 1) != (self.type == "SESSION_START"):
+            raise ValueError("Sequence 1 is reserved for SESSION_START")
+        if self.received_at < self.ts:
+            raise ValueError("Delivery timestamp predates the event")
+        return self
+
+
+class SessionStart(Event):
+    type: Literal["SESSION_START"]
+    config: NightConfig
+
+
+class SessionEnd(Event):
+    type: Literal["SESSION_END"]
+
+
+class RulesUpdate(Event):
+    type: Literal["RULES_UPDATE"]
+    rules: EnglishRuleset
+
+
+class CustomerEvent(Event):
+    customer: Customer
+
+
+class Login(CustomerEvent):
+    type: Literal["LOGIN"]
+    device_id: str
+    geo: str
+    success: bool
+
+
+class SimSwap(CustomerEvent):
+    type: Literal["SIM_SWAP"]
+
+
+class DeviceChange(CustomerEvent):
+    type: Literal["DEVICE_CHANGE"]
+    old_device_id: str
+    new_device_id: str
+
+
+class PasswordReset(CustomerEvent):
+    type: Literal["PASSWORD_RESET"]
+    device_id: str
+    method: str
+
+
+class BeneficiaryAdd(CustomerEvent):
+    type: Literal["BENEFICIARY_ADD"]
+    beneficiary: Beneficiary
+
+
+class MoneyEvent(CustomerEvent):
+    account_id: str
+    amount: PositiveInt
+
+
+class Transfer(MoneyEvent):
+    type: Literal["TRANSFER"]
+    rail: Literal["NPSB", "BEFTN", "RTGS", "INTERNAL"]
+    device_id: str
+    geo: str
+    counterparty: Counterparty
+    memo: Memo = None
+
+
+class MfsCashout(MoneyEvent):
+    type: Literal["MFS_CASHOUT"]
+    agent_id: str
+    geo: str
+    memo: Memo = None
+
+
+class CardTransaction(MoneyEvent):
+    type: Literal["CARD_TXN"]
+    card_id: str
+    merchant: Merchant
+    entry_mode: Literal["ONLINE", "POS"]
+
+
+class BillPay(MoneyEvent):
+    type: Literal["BILL_PAY"]
+    biller_category: str
+
+
+class SalaryCredit(MoneyEvent):
+    type: Literal["SALARY_CREDIT"]
+    source: str
+
+
+class RemittanceIn(MoneyEvent):
+    type: Literal["REMITTANCE_IN"]
+    source_country: str
+
+
+class AnalystVerdict(Event):
+    type: Literal["ANALYST_VERDICT"]
+    ref_seq: PositiveInt
+    verdict: Literal["FRAUD", "LEGIT"]
+
+
+OfficialEvent = Annotated[
+    SessionStart | SessionEnd | RulesUpdate | Login | SimSwap | DeviceChange | PasswordReset
+    | BeneficiaryAdd | Transfer | MfsCashout | CardTransaction | BillPay | SalaryCredit
+    | RemittanceIn | AnalystVerdict,
+    Field(discriminator="type"),
+]
+EVENT_ADAPTER = TypeAdapter(OfficialEvent)
+
+
+def parse_event(payload: dict) -> OfficialEvent:
+    if payload.get("type") is None:
+        raise ApiError("MISSING_FIELD")
+    if not isinstance(payload["type"], str):
+        raise ApiError("INVALID_FIELD")
+    try:
+        return EVENT_ADAPTER.validate_python(payload)
+    except ValidationError as exc:
+        for error in exc.errors():
+            kind = error["type"]
+            if kind == "union_tag_invalid":
+                raise ApiError("UNKNOWN_TYPE") from exc
+            if kind == "missing" or error.get("input") is None:
+                raise ApiError("MISSING_FIELD") from exc
+        raise ApiError("INVALID_FIELD") from exc

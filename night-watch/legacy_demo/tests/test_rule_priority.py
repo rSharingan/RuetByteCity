@@ -1,9 +1,9 @@
 """Test priority, overlap, stopping, and disabled-rule behavior."""
 
-from app.main import DEMO_RULES
-from app.services.rule_compiler import compile_rules
-from app.services.rule_engine import EvaluationResult, evaluate_rules
-from app.services.rule_parser import parse_rules
+from legacy_demo.app.main import DEMO_RULES
+from legacy_demo.app.services.rule_compiler import compile_rules
+from legacy_demo.app.services.rule_engine import EvaluationResult, evaluate_rules
+from legacy_demo.app.services.rule_parser import parse_rules
 
 VELOCITY_FACT = "f.out_count_10m"
 AMOUNT_FACT = "f.amount_minor"

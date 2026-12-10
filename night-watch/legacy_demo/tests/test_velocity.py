@@ -5,13 +5,13 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from pydantic import ValidationError
 
-from app.models.event import Event
-from app.services.event_processor import EventProcessor
-from app.services.feature_engine import outgoing_count, resolve_facts
-from app.services.rule_compiler import compile_rules
-from app.services.rule_engine import evaluate_rules
-from app.services.rule_parser import parse_rules
-from tests import fraud_event
+from legacy_demo.app.models.event import Event
+from legacy_demo.app.services.event_processor import EventProcessor
+from legacy_demo.app.services.feature_engine import outgoing_count, resolve_facts
+from legacy_demo.app.services.rule_compiler import compile_rules
+from legacy_demo.app.services.rule_engine import evaluate_rules
+from legacy_demo.app.services.rule_parser import parse_rules
+from legacy_demo.tests import fraud_event
 
 NOW = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
 
