@@ -1,11 +1,18 @@
 """Derive fraud signals from a transaction and its prior session history."""
 
 from dataclasses import dataclass
+from datetime import timedelta
+from typing import Final, Iterable
 
 from app.models.event import Event
 from app.services.history_manager import ProcessedEvent
 
 RECENT_WINDOW_SECONDS = 60
+
+OUTGOING_EVENT_TYPES: Final = frozenset(
+    {"TRANSFER", "MFS_CASHOUT", "CARD_TXN", "BILL_PAY"}
+)
+OUT_COUNT_WINDOWS: Final = (10, 15, 20, 25, 30)
 
 
 @dataclass(frozen=True)
@@ -33,3 +40,43 @@ def extract_features(
             window_start <= record.accepted_at <= now for record in prior_events
         ),
     )
+
+
+def transaction_amount(event: Event) -> int:
+    return event.amount_minor or 0
+
+
+def outgoing_count(event: Event, history: Iterable[Event], minutes: int) -> int:
+    """Count prior same-account outgoing events in an inclusive time window."""
+    if minutes not in OUT_COUNT_WINDOWS:
+        raise ValueError(f"Unsupported outgoing-count window: {minutes} minutes")
+
+    window_start = event.occurred_at - timedelta(minutes=minutes)
+    count = 0
+    seen_event_ids: set[str] = set()
+    for previous in history:
+        if previous.event_id in seen_event_ids or previous.event_id == event.event_id:
+            continue
+        seen_event_ids.add(previous.event_id)
+        if (
+            previous.account_id == event.account_id
+            and previous.event_type in OUTGOING_EVENT_TYPES
+            and window_start <= previous.occurred_at <= event.occurred_at
+        ):
+            count += 1
+    return count
+
+
+def resolve_facts(event: Event, history: Iterable[Event]) -> dict[str, int]:
+    """Calculate all supported facts before the current event is committed."""
+    prior_events = tuple(history)
+    facts = {"f.amount_minor": transaction_amount(event)}
+    facts.update(
+        {
+            f"f.out_count_{minutes}m": outgoing_count(
+                event, prior_events, minutes
+            )
+            for minutes in OUT_COUNT_WINDOWS
+        }
+    )
+    return facts

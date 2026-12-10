@@ -9,11 +9,11 @@ from app.models.event import Event
 from app.models.response import DecisionResponse
 from app.models.session import SessionState
 from app.services.banking_engine import prepare_hold
-from app.services.feature_engine import extract_features
+from app.services.feature_engine import extract_features, resolve_facts
 from app.services.history_manager import ProcessedEvent, session_history
 from app.services.hold_manager import Hold
-from app.services.rule_engine import evaluate
-from app.services.rule_parser import AmountRule
+from app.services.rule_engine import evaluate_rules
+from app.services.rule_parser import Rule
 from app.services.sequence_manager import append_event
 from app.services.session_manager import session_for_event
 
@@ -29,7 +29,7 @@ class _State:
 
 class EventProcessor:
     def __init__(
-        self, rules: tuple[AmountRule, ...], clock: Callable[[], float] = monotonic
+        self, rules: tuple[Rule, ...], clock: Callable[[], float] = monotonic
     ) -> None:
         self._rules = rules
         self._clock = clock
@@ -46,14 +46,17 @@ class EventProcessor:
             session = session_for_event(state.sessions.get(event.session_id), event)
             now = self._clock()
             prior_events = session_history(session, state.events)
-            features = extract_features(event, prior_events, now=now)
-            decision = evaluate(features.amount_minor, self._rules)
-            response = DecisionResponse(decision=decision)
-            hold = prepare_hold(decision, self._clock)
+            extract_features(event, prior_events, now=now)
+            facts = resolve_facts(event, (record.event for record in prior_events))
+            evaluation = evaluate_rules(facts, self._rules)
+            session = append_event(session, event.event_id)
+            response = DecisionResponse(decision=evaluation.decision)
+            hold = prepare_hold(evaluation.decision, self._clock)
             holds = state.holds if hold is None else {**state.holds, event.event_id: hold}
 
-            session = append_event(session, event.event_id)
-            processed = ProcessedEvent(event, response, accepted_at=now)
+            processed = ProcessedEvent(
+                event, response, accepted_at=now, evaluation=evaluation
+            )
             self._state = _State(
                 sessions={**state.sessions, event.session_id: session},
                 events={**state.events, event.event_id: processed},

@@ -11,8 +11,32 @@ from app.services.rule_compiler import compile_rules
 from app.services.rule_parser import parse_rules
 
 DEMO_RULES = (
-    {"priority": 1, "minimum_amount": 5_000_000, "decision": "block"},
-    {"priority": 2, "minimum_amount": 1_000_000, "decision": "hold"},
+    {
+        "id": "rapid-outgoing-transactions",
+        "priority": 10,
+        "enabled": True,
+        "when": {"fact": "f.out_count_10m", "operator": "gte", "value": 3},
+        "then": {
+            "decision": "HOLD",
+            "reason": "ACCOUNT_TAKEOVER",
+            "freeze": False,
+            "stop": False,
+        },
+    },
+    {
+        "id": "block-large-amount",
+        "priority": 20,
+        "minimum_amount": 5_000_000,
+        "decision": "block",
+        "reason": "AMOUNT_THRESHOLD",
+    },
+    {
+        "id": "hold-large-amount",
+        "priority": 30,
+        "minimum_amount": 1_000_000,
+        "decision": "hold",
+        "reason": "AMOUNT_THRESHOLD",
+    },
 )
 
 
