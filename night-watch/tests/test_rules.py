@@ -23,3 +23,29 @@ def test_invalid_rule_definitions_are_rejected() -> None:
         parse_rules(({"priority": 1, "minimum_amount": -1, "decision": "hold"},))
     with pytest.raises(ValueError, match="priorities must be unique"):
         compile_rules(parse_rules((DEMO_RULES[0], DEMO_RULES[0])))
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"priority": True},
+        {"priority": 0},
+        {"minimum_amount": "1000000"},
+        {"minimum_amount": 1000000.0},
+        {"decision": "freeze"},
+        {"unexpected_field": 1},
+    ],
+)
+def test_rule_definitions_require_strict_fields(overrides: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        parse_rules(({**DEMO_RULES[0], **overrides},))
+
+
+def test_first_matching_priority_wins_even_with_overlapping_thresholds() -> None:
+    definitions = (
+        {"priority": 20, "minimum_amount": 10, "decision": "block"},
+        {"priority": 5, "minimum_amount": 20, "decision": "hold"},
+    )
+    rules = compile_rules(parse_rules(definitions))
+    assert [evaluate(amount, rules) for amount in (9, 10, 20)] == ["allow", "block", "hold"]
+    assert evaluate(20, compile_rules(parse_rules(()))) == "allow"

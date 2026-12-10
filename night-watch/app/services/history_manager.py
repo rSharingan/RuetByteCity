@@ -16,6 +16,7 @@ class EventConflict(ValueError):
 class ProcessedEvent:
     event: Event
     response: DecisionResponse
+    accepted_at: float
 
     def retry(self, event: Event) -> DecisionResponse:
         if event != self.event:

@@ -44,17 +44,19 @@ class EventProcessor:
                 return previous.retry(event)
 
             session = session_for_event(state.sessions.get(event.session_id), event)
+            now = self._clock()
             prior_events = session_history(session, state.events)
-            features = extract_features(event, prior_events)
+            features = extract_features(event, prior_events, now=now)
             decision = evaluate(features.amount_minor, self._rules)
             response = DecisionResponse(decision=decision)
             hold = prepare_hold(decision, self._clock)
             holds = state.holds if hold is None else {**state.holds, event.event_id: hold}
 
             session = append_event(session, event.event_id)
+            processed = ProcessedEvent(event, response, accepted_at=now)
             self._state = _State(
                 sessions={**state.sessions, event.session_id: session},
-                events={**state.events, event.event_id: ProcessedEvent(event, response)},
+                events={**state.events, event.event_id: processed},
                 holds=holds,
             )
             return response
