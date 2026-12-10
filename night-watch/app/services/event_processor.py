@@ -1,1 +1,63 @@
-"""Coordinate event processing and decision requests."""
+"""Coordinate decisions and publish complete state updates."""
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from threading import Lock
+from time import monotonic
+
+from app.models.event import Event
+from app.models.response import DecisionResponse
+from app.models.session import SessionState
+from app.services.banking_engine import prepare_hold
+from app.services.feature_engine import transaction_amount
+from app.services.history_manager import ProcessedEvent
+from app.services.hold_manager import Hold
+from app.services.rule_engine import evaluate
+from app.services.rule_parser import AmountRule
+from app.services.sequence_manager import append_event
+from app.services.session_manager import session_for_event
+
+
+@dataclass(frozen=True)
+class _State:
+    """A published snapshot. The processor never mutates its dictionaries."""
+
+    sessions: dict[str, SessionState] = field(default_factory=dict)
+    events: dict[str, ProcessedEvent] = field(default_factory=dict)
+    holds: dict[str, Hold] = field(default_factory=dict)
+
+
+class EventProcessor:
+    def __init__(
+        self, rules: tuple[AmountRule, ...], clock: Callable[[], float] = monotonic
+    ) -> None:
+        self._rules = rules
+        self._clock = clock
+        self._lock = Lock()
+        self._state = _State()
+
+    def process(self, event: Event) -> DecisionResponse:
+        with self._lock:
+            state = self._state
+            previous = state.events.get(event.event_id)
+            if previous is not None:
+                return previous.retry(event)
+
+            session = session_for_event(state.sessions.get(event.session_id), event)
+            session = append_event(session, event.event_id)
+            decision = evaluate(transaction_amount(event), self._rules)
+            response = DecisionResponse(decision=decision)
+            hold = prepare_hold(decision, self._clock)
+            holds = state.holds if hold is None else {**state.holds, event.event_id: hold}
+
+            self._state = _State(
+                sessions={**state.sessions, event.session_id: session},
+                events={**state.events, event.event_id: ProcessedEvent(event, response)},
+                holds=holds,
+            )
+            return response
+
+    def is_hold_active(self, event_id: str) -> bool:
+        with self._lock:
+            hold = self._state.holds.get(event_id)
+            return hold is not None and hold.is_active(self._clock())
