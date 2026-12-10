@@ -4,12 +4,12 @@ Night Watch is a FastAPI service for the RUET Byte City hackathon. It accepts th
 
 ## Run locally
 
-Use Python 3.11 or newer. If this checkout already has `.venv`, select `.venv\Scripts\python.exe` with **Python: Select Interpreter** in VS Code and use the last two commands below. For a fresh environment, run all four commands from `night-watch` in PowerShell:
+Use Python 3.11 or newer. From `night-watch`, create the environment, install dependencies, and run the full test suite in PowerShell:
 
 ```powershell
-py -3.11 -m venv .venv
+py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m uvicorn app.main:app
+.\.venv\Scripts\python.exe -m pip check
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
@@ -71,4 +71,18 @@ The ledger stores posted and reserved balances, hold history, freeze state and c
 
 ## Night 0
 
-`tests/test_night_0.py` replays the official fixture through the production application when `Night_Watch_Night_0.json` is present. It checks the seq 4-before-3 wave, the seq 6 HOLD and 65,000 Taka available, and all four graded facts. [Verification and benchmark results](docs/AI_RULE_COMPILER_IMPLEMENTATION_REPORT.md)
+From `night-watch`, start the production app locally in one terminal:
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+```
+
+Open a second terminal in the same directory and replay the official fixture over HTTP:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\replay_night_0.py http://127.0.0.1:8000 --allow-loopback
+```
+
+Expect five successful health replies and `Night 0: 7/7 passed, 0 mismatches, 0 not attempted`. The replay sends sequence 4 ahead of sequence 3. Sequence 6 returns `HOLD` with `ACCOUNT_TAKEOVER`, rule `R-ATO-03`, and 65,000 Taka available after reserving 15,000 Taka. The official fixture compiles locally and needs no Groq credentials. Stop Uvicorn with Ctrl+C when finished.
+
+`tests/test_night_0.py` also runs this fixture in the test suite. `tests/test_upstream_velocity.py` checks the teammate velocity rule through `/decide`, including a retried hold and a retried analyst verdict for an internal transfer.
